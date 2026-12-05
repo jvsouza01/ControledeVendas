@@ -15,6 +15,7 @@ import {
   Zap,
   Target,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { InstagramIcon } from './InstagramIcon';
 import { InstagramCaptureModal } from './InstagramCaptureModal';
@@ -42,12 +43,12 @@ export const Header: React.FC = () => {
     addLead,
   } = useLeads();
 
-  // Guardrail Anti-Ban: Conta contatos realizados hoje (Meta diária: 5 contatos)
+  // Guardrail Anti-Ban: Conta contatos realizados hoje (Meta diária: 10 contatos)
   const todayStr = getTodayString();
   const contatadosHoje = leads.filter(
     (l) => l.data1Contato === todayStr || l.data2Contato === todayStr
   ).length;
-  const limiteSeguro = 5;
+  const limiteSeguro = 10;
 
   const handleHeaderCapture = (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,9 +124,16 @@ export const Header: React.FC = () => {
 
             <div className="flex lg:hidden bg-slate-100 p-1 rounded-lg border border-slate-200">
               <button
+                onClick={() => setViewMode('today')}
+                className={`p-1.5 rounded-md text-xs ${viewMode === 'today' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500'}`}
+                title="Hoje"
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+              <button
                 onClick={() => setViewMode('kanban')}
                 className={`p-1.5 rounded-md text-xs ${viewMode === 'kanban' ? 'bg-white text-slate-900 shadow-xs font-semibold' : 'text-slate-500'}`}
-                title="Kanban"
+                title="Pipeline"
               >
                 <LayoutGrid className="w-4 h-4" />
               </button>
@@ -184,20 +192,42 @@ export const Header: React.FC = () => {
               <option value="media">Média</option>
               <option value="baixa">Baixa</option>
             </select>
+
+            <select
+              value={filters.balde || 'todos'}
+              onChange={(e) => setFilters((prev) => ({ ...prev, balde: e.target.value }))}
+              className="bg-slate-100/70 border border-slate-200/80 focus:border-slate-400 focus:bg-white rounded-lg px-3 py-1.5 text-xs text-slate-700 outline-none transition-all cursor-pointer"
+            >
+              <option value="todos">Balde: Todos</option>
+              <option value="balde_1">Balde 1 (Sem Plataforma)</option>
+              <option value="balde_2">Balde 2 (Tutori / Plataforma)</option>
+            </select>
           </div>
 
           <div className="flex items-center gap-2">
             <div className="hidden lg:flex bg-slate-100/80 p-1 rounded-lg border border-slate-200/80">
               <button
+                onClick={() => setViewMode('today')}
+                className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                  viewMode === 'today'
+                    ? 'bg-white text-slate-900 shadow-xs font-semibold'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Hoje
+              </button>
+
+              <button
                 onClick={() => setViewMode('kanban')}
-                className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all ${
+                className={`px-3 py-1 rounded-md text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
                   viewMode === 'kanban'
                     ? 'bg-white text-slate-900 shadow-xs font-semibold'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
-                Kanban
+                Pipeline
               </button>
 
               <button
@@ -225,16 +255,16 @@ export const Header: React.FC = () => {
               </button>
             </div>
 
-            {/* Guardrail Anti-Ban Discreto: Meta diária de 5 contatos */}
+            {/* Guardrail Anti-Ban Discreto: Meta diária de 10 contatos */}
             <div
               className={`hidden md:flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-all ${
                 contatadosHoje >= limiteSeguro
-                  ? 'bg-rose-50 border-rose-300 text-rose-800'
-                  : contatadosHoje >= 4
+                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : contatadosHoje >= 8
                   ? 'bg-amber-50 border-amber-300 text-amber-800'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
               }`}
-              title="Meta Diária de Abordagens Seguras (meta: 5/dia)"
+              title="Meta Diária de Prospecção (meta: 10/dia em 2 baldes)"
             >
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Hoje: {contatadosHoje}/{limiteSeguro}</span>

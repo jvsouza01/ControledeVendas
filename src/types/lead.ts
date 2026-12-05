@@ -9,6 +9,8 @@ export type LeadStatus =
 
 export type LeadPrioridade = 'alta' | 'media' | 'baixa';
 
+export type LeadBalde = 'balde_1' | 'balde_2';
+
 export interface Lead {
   id: string;
   nome: string;
@@ -27,17 +29,20 @@ export interface Lead {
   proximoPasso: string;
   observacoes: string;
   valorProposta?: number;
+  balde?: LeadBalde | null;
+  mensagemSugerida?: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export type ViewMode = 'kanban' | 'table' | 'dashboard';
+export type ViewMode = 'today' | 'kanban' | 'table' | 'dashboard';
 
 export interface FilterOptions {
   search: string;
   nicho: string;
   status: string;
   prioridade: string;
+  balde?: string;
   apenasFollowUpHojeOuAtrasado: boolean;
   origemTipo?: 'todos' | 'minerados' | 'cadastrados';
 }

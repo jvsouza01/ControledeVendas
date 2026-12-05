@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import type { Lead, FilterOptions, ViewMode } from '../types/lead';
 import { INITIAL_LEADS } from '../data/initialLeads';
 import { exportLeadsToExcel } from '../utils/excelUtils';
-import { getFollowUpStatus } from '../utils/dateUtils';
+import { getFollowUpStatus, getTodayString } from '../utils/dateUtils';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import confetti from 'canvas-confetti';
 
@@ -30,6 +30,7 @@ interface LeadContextType {
   exportToExcel: () => void;
   resetToDefaultData: () => void;
   nichosDisponiveis: string[];
+  contatadosHoje: number;
   isCloudSynced: boolean;
 }
 
@@ -38,65 +39,31 @@ const STORAGE_KEY = 'crm_prospeccao_vendas_leads_v1';
 // Normalizador seguro de handle
 const normalizeHandle = (h?: string) => (h || '').replace(/[@\s]/g, '').trim().toLowerCase();
 
-// Blocklist incondicional de perfis mortos ou falsos (não abrem no Instagram)
+// Mapeadores DB (snake_case para colunas novas) <-> Frontend (camelCase)
+const fromDbLead = (row: any): Lead => {
+  const { mensagem_sugerida, mensagemSugerida, balde, ...rest } = row || {};
+  return {
+    ...(rest as Lead),
+    balde: balde === 'balde_1' || balde === 'balde_2' ? balde : null,
+    mensagemSugerida: mensagemSugerida ?? mensagem_sugerida ?? null,
+  };
+};
+
+const toDbLead = (lead: Partial<Lead>): Record<string, any> => {
+  const { mensagemSugerida, balde, ...rest } = lead;
+  const payload: Record<string, any> = { ...rest };
+  if (balde !== undefined) {
+    payload.balde = balde;
+  }
+  if (mensagemSugerida !== undefined) {
+    payload.mensagem_sugerida = mensagemSugerida;
+  }
+  return payload;
+};
+
+// Blocklist incondicional apenas de placeholders fictícios/mortos
 const DEAD_OR_DUMMY_HANDLES = new Set([
   'profexemplo',
-  // 16 Dead handles auditados via HTTP (não existem / erro 404 / bloqueados)
-  'eduardodefaveri',
-  'rumo01aprovacao',
-  'rodrigocavalcantiprof',
-  'gabrielcosta.trt',
-  'andradedossantosbento',
-  'joaoduque_defensor',
-  'metodorech',
-  'vandinara.franco',
-  'profandrefantoni',
-  'mentoriafiscal',
-  'douglastaniguchi',
-  'prof.alanmores',
-  'saudeaprovada',
-  'professora.danielle',
-  'profmazziotti',
-  'foconasargenta',
-]);
-
-// Perfis famosos (> 25k seguidores) a serem removidos se não foram contatados (preservando contatos do usuário)
-const FAMOUS_HANDLES = new Set([
-  // 23 Famosos auditados via HTTP (>25k a 596k seguidores)
-  'ayresbarros',
-  'joaolisboa_concursos',
-  'pmminas',
-  'erickbiaggi_',
-  'manualdomike',
-  'prof.rafaelvalle',
-  'pfem.anakarolina',
-  'fernandococito',
-  'fzconcursos',
-  'irmaospolicia',
-  '_brunaconcursos',
-  'isaqueconcursos_',
-  'vocenadefensoria',
-  'cursordpoficial',
-  'mentoriadeleiseca',
-  'magistrarcursos',
-  'lucasoprimoconcursado',
-  'professorsamuelgrehs',
-  'enfermeiroaprovado',
-  'pedagogiaparaconcurso',
-  'triunfomilitar',
-  'gabaritandoredacao',
-  'profraphaelreis',
-  // Famosos adicionais
-  'profbrunobezerra',
-  'professora_fabianafirmino',
-  'profarthurlima',
-  'professorafernandabarboza',
-  'professorannunciato',
-  'portuguesparadesesperados',
-  'professorfelippeloureiro',
-  'fabianopereiraprof',
-  'mateusandrade.me',
-  'concursopmoficial',
 ]);
 
 const isDeadOrDummyLead = (l: { instagram?: string; nome?: string }): boolean => {
@@ -108,14 +75,9 @@ const isDeadOrDummyLead = (l: { instagram?: string; nome?: string }): boolean =>
   return false;
 };
 
+// Neutralizado para nao purgar leads validos do Balde 2 inseridos pelos bots
 const isExcludedLead = (l: { instagram?: string; nome?: string; status?: string }): boolean => {
-  if (isDeadOrDummyLead(l)) return true;
-  const handle = normalizeHandle(l.instagram);
-  if (FAMOUS_HANDLES.has(handle)) {
-    // Purga se não foi contatado (preserva se o usuário já engajou/alterou o status)
-    return !l.status || l.status === 'nao_contatado';
-  }
-  return false;
+  return isDeadOrDummyLead(l);
 };
 
 const getMergedInitialLeads = (): Lead[] => {
@@ -231,7 +193,7 @@ const LeadContext = createContext<LeadContextType | undefined>(undefined);
 export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [leads, setLeads] = useState<Lead[]>(() => getMergedInitialLeads());
 
-  const [viewMode, setViewMode] = useState<ViewMode>('kanban');
+  const [viewMode, setViewMode] = useState<ViewMode>('today');
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -242,6 +204,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
     nicho: 'todos',
     status: 'todos',
     prioridade: 'todas',
+    balde: 'todos',
     apenasFollowUpHojeOuAtrasado: false,
     origemTipo: 'todos',
   });
@@ -306,51 +269,9 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         if (data && data.length > 0) {
-          const cloudLeads = (data as Lead[]).filter((l) => !isExcludedLead(l));
-          setLeads((prevLeads) => {
-            const cloudMap = new Map(cloudLeads.map((l) => [l.id, l]));
-            const merged = [...cloudLeads];
-
-            // Preserva e envia pro banco qualquer lead criado localmente que ainda não esteja na nuvem
-            for (const localLead of prevLeads) {
-              if (isExcludedLead(localLead)) continue;
-              if (!cloudMap.has(localLead.id)) {
-                merged.unshift(localLead);
-                client.from('leads').insert([localLead]).then(({ error: insErr }) => {
-                  if (insErr) console.error('Erro ao enviar lead pendente para Supabase:', insErr);
-                });
-              } else {
-                const cloudLead = cloudMap.get(localLead.id)!;
-                const localTime = new Date(localLead.updatedAt || localLead.createdAt || 0).getTime();
-                const cloudTime = new Date(cloudLead.updatedAt || cloudLead.createdAt || 0).getTime();
-                if (localTime > cloudTime) {
-                  const idx = merged.findIndex((l) => l.id === localLead.id);
-                  if (idx !== -1) merged[idx] = localLead;
-                  client.from('leads').update(localLead).eq('id', localLead.id).then(({ error: upErr }) => {
-                    if (upErr) console.error('Erro ao atualizar lead pendente no Supabase:', upErr);
-                  });
-                }
-              }
-            }
-
-            // GARANTIA ABSOLUTA: Nenhum lead fb_ de INITIAL_LEADS pode ser perdido se o Supabase falhar ou estiver incompleto
-            const mergedIds = new Set(merged.map((l) => l.id));
-            const initialFbLeads = INITIAL_LEADS.filter(
-              (l) => l.id.startsWith('fb_') && !isExcludedLead(l)
-            );
-            for (const initFb of initialFbLeads) {
-              if (!mergedIds.has(initFb.id)) {
-                merged.push(initFb);
-                mergedIds.add(initFb.id);
-                client.from('leads').insert([initFb]).then(() => {});
-              }
-            }
-
-            // Manter os fb_ minerados NO TOPO DO ARRAY
-            const mined = merged.filter((l) => l.id.startsWith('fb_') && !isExcludedLead(l));
-            const others = merged.filter((l) => !l.id.startsWith('fb_') && !isExcludedLead(l));
-            const finalMerged = [...mined, ...others];
-
+          const cloudLeads = data.map(fromDbLead).filter((l) => !isExcludedLead(l));
+          setLeads(() => {
+            const finalMerged = [...cloudLeads];
             localStorage.setItem(STORAGE_KEY, JSON.stringify(finalMerged));
             return finalMerged;
           });
@@ -370,12 +291,12 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
         { event: '*', schema: 'public', table: 'leads' },
         (payload) => {
           if (payload.eventType === 'INSERT') {
-            const newLead = payload.new as Lead;
+            const newLead = fromDbLead(payload.new);
             if (!isExcludedLead(newLead)) {
               setLeads((prev) => [newLead, ...prev.filter((l) => l.id !== newLead.id)]);
             }
           } else if (payload.eventType === 'UPDATE') {
-            const updated = payload.new as Lead;
+            const updated = fromDbLead(payload.new);
             if (!isExcludedLead(updated)) {
               setLeads((prev) => prev.map((l) => (l.id === updated.id ? updated : l)));
             } else {
@@ -397,6 +318,9 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const nichosDisponiveis = Array.from(
     new Set(leads.map((l) => l.nicho).filter(Boolean))
   ).sort();
+
+  const todayStr = getTodayString();
+  const contatadosHoje = leads.filter((l) => l.data1Contato === todayStr).length;
 
   const filteredLeads = leads.filter((lead) => {
     // Salvaguarda: nunca permitir que leads excluídos vazem para as telas
@@ -432,6 +356,10 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return false;
     }
 
+    if (filters.balde && filters.balde !== 'todos' && lead.balde !== filters.balde) {
+      return false;
+    }
+
     if (filters.apenasFollowUpHojeOuAtrasado) {
       const fStatus = getFollowUpStatus(lead.dataFollowUp, lead.status, lead.data1Contato);
       if (fStatus !== 'hoje' && fStatus !== 'atrasado') {
@@ -459,7 +387,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (isSupabaseConfigured && supabase) {
       try {
-        const { error } = await supabase.from('leads').insert([newLead]);
+        const { error } = await supabase.from('leads').insert([toDbLead(newLead)]);
         if (error) console.error('Erro Supabase addLead:', error);
       } catch (err) {
         console.error('Erro na conexão do Supabase ao adicionar lead:', err);
@@ -483,7 +411,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (isSupabaseConfigured && supabase) {
       try {
-        const { error } = await supabase.from('leads').update(updatedLead).eq('id', id);
+        const { error } = await supabase.from('leads').update(toDbLead(updatedLead)).eq('id', id);
         if (error) console.error('Erro Supabase updateLead:', error);
       } catch (err) {
         console.error('Erro na conexão do Supabase ao atualizar lead:', err);
@@ -524,7 +452,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isSupabaseConfigured && supabase) {
         try {
           await supabase.from('leads').delete().neq('id', '0');
-          await supabase.from('leads').insert(newLeads);
+          await supabase.from('leads').insert(newLeads.map(toDbLead));
         } catch (err) {
           console.error('Erro Supabase importLeads replace:', err);
         }
@@ -533,7 +461,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLeads((prev) => [...newLeads, ...prev]);
       if (isSupabaseConfigured && supabase) {
         try {
-          await supabase.from('leads').insert(newLeads);
+          await supabase.from('leads').insert(newLeads.map(toDbLead));
         } catch (err) {
           console.error('Erro Supabase importLeads append:', err);
         }
@@ -563,7 +491,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isSupabaseConfigured && supabase) {
         try {
           await supabase.from('leads').delete().neq('id', '0');
-          await supabase.from('leads').insert(cleanDefaults);
+          await supabase.from('leads').insert(cleanDefaults.map(toDbLead));
         } catch (err) {
           console.error('Erro Supabase resetToDefaultData:', err);
         }
@@ -597,6 +525,7 @@ export const LeadProvider: React.FC<{ children: React.ReactNode }> = ({ children
         exportToExcel,
         resetToDefaultData,
         nichosDisponiveis,
+        contatadosHoje,
         isCloudSynced: isSupabaseConfigured,
       }}
     >
